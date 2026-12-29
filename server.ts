@@ -2,6 +2,8 @@ import 'dotenv/config';
 import http from 'http';
 import fs from 'fs';
 import path from 'path';
+import crypto from 'crypto';
+import { fileURLToPath } from 'url';
 import { performance } from 'perf_hooks';
 import express, { type Request, type Response, type NextFunction } from 'express';
 import rateLimit from 'express-rate-limit';
@@ -41,17 +43,54 @@ import {
   type UserRestriction,
 } from './src/shared/types';
 
-// Load Firebase projectId (no IAM required for verifyIdToken)
-const firebaseConfigPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
-let firebaseProjectId = '';
-if (fs.existsSync(firebaseConfigPath)) {
+// Resolve module directory safely across dev and bundled/compiled production runs
+const SERVER_DIR = path.dirname(fileURLToPath(import.meta.url));
+
+// Structured server logger (never logs API keys, bearer tokens, or full user prompts)
+function logEvent(
+  level: 'info' | 'warn' | 'error',
+  event: string,
+  meta: Record<string, unknown> = {}
+): void {
+  const entry = {
+    ts: new Date().toISOString(),
+    level,
+    event,
+    ...meta,
+  };
+  const line = JSON.stringify(entry);
+  if (level === 'error') console.error(line);
+  else if (level === 'warn') console.warn(line);
+  else console.log(line);
+}
+
+// Load Firebase projectId from env or firebase-applet-config.json (no IAM required for verifyIdToken)
+let firebaseProjectId =
+  process.env.FIREBASE_PROJECT_ID?.trim() ||
+  process.env.GOOGLE_CLOUD_PROJECT?.trim() ||
+  process.env.GCLOUD_PROJECT?.trim() ||
+  '';
+
+const candidateConfigPaths = [
+  path.resolve(process.cwd(), 'firebase-applet-config.json'),
+  path.resolve(SERVER_DIR, 'firebase-applet-config.json'),
+  path.resolve(SERVER_DIR, '..', 'firebase-applet-config.json'),
+];
+
+for (const cfgPath of candidateConfigPaths) {
+  if (firebaseProjectId && firebaseProjectId !== 'remixed-project-id') break;
+  if (!fs.existsSync(cfgPath)) continue;
   try {
-    const parsed = JSON.parse(fs.readFileSync(firebaseConfigPath, 'utf-8'));
-    if (typeof parsed.projectId === 'string') {
-      firebaseProjectId = parsed.projectId;
+    const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf-8'));
+    if (typeof parsed.projectId === 'string' && parsed.projectId.trim()) {
+      firebaseProjectId = parsed.projectId.trim();
+      break;
     }
-  } catch {
-    console.warn('Could not parse firebase-applet-config.json for token verification.');
+  } catch (err) {
+    logEvent('warn', 'firebase_config_parse_failed', {
+      path: cfgPath,
+      error: err instanceof Error ? err.message : String(err),
+    });
   }
 }
 
@@ -62,22 +101,118 @@ const adminApp =
       : initializeApp({ projectId: firebaseProjectId })
     : null;
 
+if (!adminApp) {
+  logEvent('warn', 'firebase_admin_not_initialized', {
+    reason: 'Missing valid Firebase projectId. Authenticated bearer tokens cannot be verified.',
+  });
+}
+
 interface AuthenticatedUser {
   uid: string;
   email?: string;
   emailVerified: boolean;
 }
 
-async function verifyBearerToken(authHeader?: string): Promise<AuthenticatedUser | null> {
-  if (!authHeader || !authHeader.startsWith('Bearer ')) return null;
+class AuthVerificationError extends Error {
+  code: string;
+  constructor(code: string, message: string) {
+    super(message);
+    this.name = 'AuthVerificationError';
+    this.code = code;
+  }
+}
+
+async function verifyBearerToken(
+  authHeader?: string,
+  requestId?: string
+): Promise<AuthenticatedUser | null> {
+  if (!authHeader) return null;
+  if (!authHeader.startsWith('Bearer ')) {
+    throw new AuthVerificationError('malformed_header', 'Authorization header must use Bearer token.');
+  }
   const token = authHeader.slice(7).trim();
-  if (!token || !adminApp) return null;
-  const decoded = await getAdminAuth(adminApp).verifyIdToken(token);
-  return {
-    uid: decoded.uid,
-    email: decoded.email,
-    emailVerified: Boolean(decoded.email_verified),
+  if (!token) {
+    throw new AuthVerificationError('empty_token', 'Empty authentication token.');
+  }
+  if (!adminApp) {
+    logEvent('error', 'auth_verify_unavailable', { requestId, reason: 'adminApp is null' });
+    throw new AuthVerificationError(
+      'auth_unavailable',
+      'Server authentication verifier is temporarily unavailable.'
+    );
+  }
+  try {
+    const decoded = await getAdminAuth(adminApp).verifyIdToken(token);
+    return {
+      uid: decoded.uid,
+      email: decoded.email,
+      emailVerified: Boolean(decoded.email_verified),
+    };
+  } catch (err) {
+    const code =
+      err && typeof err === 'object' && 'code' in err && typeof err.code === 'string'
+        ? err.code
+        : 'auth/invalid-token';
+    const message = err instanceof Error ? err.message : 'Token verification failed';
+    logEvent('warn', 'auth_token_verify_failed', { requestId, code, message });
+    throw new AuthVerificationError(
+      code,
+      code === 'auth/id-token-expired'
+        ? 'Your sign-in session expired. Please refresh or sign in again.'
+        : 'Authentication token could not be verified. Please sign in again.'
+    );
+  }
+}
+
+// Compute allowed origins for strict CORS (no wildcard credentials)
+function buildAllowedOrigins(): Set<string> {
+  const allowed = new Set<string>();
+  const addOrigin = (raw?: string | null) => {
+    if (!raw) return;
+    const trimmed = raw.trim().replace(/\/+$/, '');
+    if (!trimmed) return;
+    try {
+      const u = new URL(trimmed);
+      allowed.add(u.origin);
+    } catch {
+      // ignore invalid origin strings
+    }
   };
+  addOrigin(process.env.APP_URL);
+  if (process.env.ALLOWED_ORIGINS) {
+    for (const part of process.env.ALLOWED_ORIGINS.split(',')) {
+      addOrigin(part);
+    }
+  }
+  return allowed;
+}
+
+const STATIC_ALLOWED_ORIGINS = buildAllowedOrigins();
+
+function isOriginAllowed(origin: string | undefined, hostHeader?: string): boolean {
+  if (!origin) return true; // Same-origin/server-to-server requests omit Origin
+  let parsed: URL;
+  try {
+    parsed = new URL(origin);
+  } catch {
+    return false;
+  }
+  if (STATIC_ALLOWED_ORIGINS.has(parsed.origin)) return true;
+  if (hostHeader && parsed.host === hostHeader) return true;
+  // Support AI Studio dev/preview subdomains for this applet (e.g. ais-pre-<id>-<num>.<region>.run.app)
+  if (
+    parsed.protocol === 'https:' &&
+    /^ais-(dev|pre)-7njsoi2r5nnasrg52u36vt-[a-z0-9-]+\.[a-z0-9-]+\.run\.app$/i.test(parsed.hostname)
+  ) {
+    return true;
+  }
+  if (
+    process.env.NODE_ENV !== 'production' &&
+    (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1')
+  ) {
+    return true;
+  }
+  return false;
 }
 
 // ---- Server-side Enforcement & Token Quota State ----
@@ -320,7 +455,7 @@ const ChatStreamSchema = z.object({
   mode: z.enum(['chat', 'code', 'search']).default('chat'),
   searchAutoEnabled: z.boolean().default(true),
   memoryEnabled: z.boolean().default(true),
-  memories: z.array(z.string().max(500)).max(25).default([]),
+  memories: z.array(z.string().max(500)).max(100).default([]),
   attachments: z.array(AttachmentSchema).max(SCHEMA_LIMITS.maxAttachments).default([]),
 });
 
@@ -334,35 +469,74 @@ const CodeActionSchema = z.object({
 
 const VoiceNameSchema = z.enum(['Zephyr', 'Puck', 'Charon', 'Kore', 'Fenrir', 'Aoede']);
 
-function formatGeminiError(error: unknown): { status: number; message: string } {
+function formatGeminiError(error: unknown): { status: number; code: string; message: string } {
   const raw = error instanceof Error ? error.message : String(error);
   const lower = raw.toLowerCase();
+  const explicitStatus =
+    error && typeof error === 'object' && 'status' in error && typeof error.status === 'number'
+      ? error.status
+      : undefined;
+
   if (!process.env.GEMINI_API_KEY) {
     return {
       status: 503,
+      code: 'missing_api_key',
       message: 'GEMINI_API_KEY is not configured on the server. Add it in Settings → Secrets.',
     };
   }
-  if (lower.includes('429') || lower.includes('resource_exhausted') || lower.includes('rate limit')) {
+  if (
+    explicitStatus === 429 ||
+    lower.includes('429') ||
+    lower.includes('resource_exhausted') ||
+    lower.includes('quota') ||
+    lower.includes('rate limit')
+  ) {
     return {
       status: 429,
-      message: 'Rate limit reached. Please wait a moment and retry.',
+      code: 'rate_limited',
+      message: 'Gemini API quota or rate limit reached. Please wait a moment and retry.',
     };
   }
-  if (lower.includes('api_key_invalid') || lower.includes('permission_denied') || lower.includes('403')) {
+  if (
+    explicitStatus === 401 ||
+    lower.includes('401') ||
+    lower.includes('unauthenticated')
+  ) {
+    return {
+      status: 401,
+      code: 'gemini_unauthenticated',
+      message: 'Gemini API authentication failed on the server. Please verify GEMINI_API_KEY.',
+    };
+  }
+  if (
+    explicitStatus === 403 ||
+    lower.includes('api_key_invalid') ||
+    lower.includes('permission_denied') ||
+    lower.includes('403')
+  ) {
     return {
       status: 403,
-      message: 'Gemini API key was rejected. Please verify GEMINI_API_KEY in Settings → Secrets.',
+      code: 'gemini_forbidden',
+      message: 'Gemini API key was rejected or lacks permission. Verify GEMINI_API_KEY in Settings → Secrets.',
     };
   }
-  if (lower.includes('404') || lower.includes('not_found')) {
+  if (explicitStatus === 404 || lower.includes('404') || lower.includes('not_found')) {
     return {
       status: 404,
+      code: 'model_not_found',
       message: 'The selected Gemini model is currently unavailable. Switch models in Settings.',
+    };
+  }
+  if (lower.includes('timeout') || lower.includes('etimedout') || lower.includes('econnreset')) {
+    return {
+      status: 504,
+      code: 'upstream_timeout',
+      message: 'The AI service timed out while responding. Please retry.',
     };
   }
   return {
     status: 500,
+    code: 'gemini_internal',
     message: raw.length > 220 ? 'FUN AI hit a temporary issue talking to Gemini. Please retry.' : raw,
   };
 }
@@ -538,15 +712,87 @@ async function detectMemorySuggestion(userText: string, existingMemories: string
 async function startServer() {
   const app = express();
   app.set('trust proxy', 1);
-  app.use(express.json({ limit: '16mb' }));
+
+  // Assign a request ID and log every /api request outcome
+  app.use((req: Request, res: Response, next: NextFunction) => {
+    const requestId =
+      typeof req.headers['x-request-id'] === 'string' && req.headers['x-request-id'].trim()
+        ? req.headers['x-request-id'].trim().slice(0, 64)
+        : crypto.randomUUID().slice(0, 12);
+    res.locals.requestId = requestId;
+    res.setHeader('X-Request-Id', requestId);
+
+    if (req.path.startsWith('/api')) {
+      const started = performance.now();
+      res.on('finish', () => {
+        const durationMs = Math.round(performance.now() - started);
+        const level = res.statusCode >= 500 ? 'error' : res.statusCode >= 400 ? 'warn' : 'info';
+        if (req.path === '/api/health' && res.statusCode < 400) return;
+        logEvent(level, 'api_request', {
+          requestId,
+          method: req.method,
+          path: req.path,
+          status: res.statusCode,
+          durationMs,
+          origin: req.headers.origin || 'same-origin',
+          hasAuth: Boolean(req.headers.authorization),
+        });
+      });
+    }
+    next();
+  });
+
+  // Strict allowlist CORS middleware for dev, preview, and configured production domains
+  app.use('/api', (req: Request, res: Response, next: NextFunction) => {
+    const origin = typeof req.headers.origin === 'string' ? req.headers.origin : undefined;
+    const hostHeader = typeof req.headers.host === 'string' ? req.headers.host : undefined;
+    if (origin && isOriginAllowed(origin, hostHeader)) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Vary', 'Origin');
+      res.setHeader('Access-Control-Allow-Credentials', 'true');
+      res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type,Authorization,X-Request-Id');
+      res.setHeader('Access-Control-Expose-Headers', 'X-Request-Id');
+    } else if (origin && req.method === 'OPTIONS') {
+      logEvent('warn', 'cors_rejected', {
+        requestId: res.locals.requestId,
+        origin,
+        host: hostHeader,
+      });
+      res.status(403).json({ error: 'Origin is not permitted by CORS policy.' });
+      return;
+    }
+
+    if (req.method === 'OPTIONS') {
+      res.status(204).end();
+      return;
+    }
+    next();
+  });
+
+  app.use(express.json({ limit: '24mb' }));
 
   const apiLimiter = rateLimit({
     windowMs: 60 * 1000,
     max: 60,
     standardHeaders: true,
     legacyHeaders: false,
+    validate: { xForwardedForHeader: false, trustProxy: false },
+    keyGenerator: (req) => {
+      // Hash auth header token tail so multiple accounts behind one NAT/Wi-Fi never collide
+      const authHeader = req.headers.authorization;
+      if (typeof authHeader === 'string' && authHeader.startsWith('Bearer ') && authHeader.length > 20) {
+        return `tok:${crypto.createHash('sha256').update(authHeader).digest('hex').slice(0, 16)}`;
+      }
+      return `ip:${req.ip || req.socket.remoteAddress || 'unknown'}`;
+    },
     skip: (req) => req.path === '/health' || req.path === '/account/status',
-    message: { error: 'Too many requests. Please slow down and try again in a minute.' },
+    handler: (_req, res) => {
+      res.status(429).json({
+        error: 'Too many requests in a short window. Please wait a minute and try again.',
+        requestId: res.locals.requestId,
+      });
+    },
   });
 
   app.use('/api', apiLimiter);
@@ -559,6 +805,7 @@ async function startServer() {
       creator: APP_IDENTITY.creator,
       geminiConfigured: Boolean(process.env.GEMINI_API_KEY),
       authVerificationEnabled: Boolean(adminApp),
+      firebaseProjectIdConfigured: Boolean(firebaseProjectId),
       fastModel: FAST_CHAT_MODEL,
       complexModel: COMPLEX_TASK_MODEL,
       voiceModel: LIVE_VOICE_MODEL,
@@ -569,12 +816,17 @@ async function startServer() {
 
   // Account access & quota status (verified server-side; never leaks private admin config)
   app.get('/api/account/status', async (req: Request, res: Response) => {
+    const requestId = String(res.locals.requestId || '');
     let authedUser: AuthenticatedUser | null = null;
     if (req.headers.authorization) {
       try {
-        authedUser = await verifyBearerToken(req.headers.authorization);
-      } catch {
-        res.status(401).json({ error: 'Invalid authentication token.' });
+        authedUser = await verifyBearerToken(req.headers.authorization, requestId);
+      } catch (err) {
+        const isUnavailable = err instanceof AuthVerificationError && err.code === 'auth_unavailable';
+        res.status(isUnavailable ? 503 : 401).json({
+          error: err instanceof Error ? err.message : 'Invalid authentication token.',
+          requestId,
+        });
         return;
       }
     }
@@ -598,11 +850,16 @@ async function startServer() {
 
   // Admin-only endpoint to push active Firestore enforcement rules into server memory
   app.post('/api/admin/sync-enforcement', async (req: Request, res: Response) => {
+    const requestId = String(res.locals.requestId || '');
     let authedUser: AuthenticatedUser | null = null;
     try {
-      authedUser = await verifyBearerToken(req.headers.authorization);
-    } catch {
-      res.status(401).json({ error: 'Authentication expired or invalid.' });
+      authedUser = await verifyBearerToken(req.headers.authorization, requestId);
+    } catch (err) {
+      const isUnavailable = err instanceof AuthVerificationError && err.code === 'auth_unavailable';
+      res.status(isUnavailable ? 503 : 401).json({
+        error: err instanceof Error ? err.message : 'Authentication expired or invalid.',
+        requestId,
+      });
       return;
     }
 
@@ -611,7 +868,7 @@ async function startServer() {
       !authedUser.emailVerified ||
       !isAdminEmail(authedUser.email)
     ) {
-      res.status(403).json({ error: 'Administrator verification required.' });
+      res.status(403).json({ error: 'Administrator verification required.', requestId });
       return;
     }
 
@@ -683,33 +940,47 @@ async function startServer() {
   // Main streaming chat endpoint with real TTFT & total latency measurement
   app.post('/api/chat/stream', async (req: Request, res: Response) => {
     const requestStartedAt = performance.now();
+    const requestId = String(res.locals.requestId || '');
 
     let authedUser: AuthenticatedUser | null = null;
     if (req.headers.authorization) {
       try {
-        authedUser = await verifyBearerToken(req.headers.authorization);
-        if (!authedUser) {
-          res.status(401).json({ error: 'Invalid authentication token.' });
-          return;
-        }
-      } catch {
-        res.status(401).json({ error: 'Authentication expired or invalid. Please sign in again.' });
+        authedUser = await verifyBearerToken(req.headers.authorization, requestId);
+      } catch (err) {
+        const isUnavailable = err instanceof AuthVerificationError && err.code === 'auth_unavailable';
+        res.status(isUnavailable ? 503 : 401).json({
+          error:
+            err instanceof Error
+              ? err.message
+              : 'Authentication expired or invalid. Please sign in again.',
+          code: err instanceof AuthVerificationError ? err.code : 'auth_failed',
+          requestId,
+        });
         return;
       }
     }
 
     const parsedBody = ChatStreamSchema.safeParse(req.body);
     if (!parsedBody.success) {
+      const fieldErrors = parsedBody.error.flatten().fieldErrors;
+      logEvent('warn', 'chat_validation_failed', {
+        requestId,
+        userId: authedUser?.uid || 'guest',
+        fields: Object.keys(fieldErrors),
+      });
       res.status(400).json({
-        error: 'Invalid request payload.',
-        details: parsedBody.error.flatten().fieldErrors,
+        error: 'Invalid chat request payload. Please try shortening your message or clearing extra attachments.',
+        details: fieldErrors,
+        requestId,
       });
       return;
     }
 
     if (!process.env.GEMINI_API_KEY) {
+      logEvent('error', 'chat_missing_api_key', { requestId });
       res.status(503).json({
         error: 'GEMINI_API_KEY is not configured. Add it in Settings → Secrets.',
+        requestId,
       });
       return;
     }
@@ -809,8 +1080,11 @@ async function startServer() {
     res.flushHeaders?.();
 
     let clientDisconnected = false;
-    req.on('close', () => {
-      clientDisconnected = true;
+    // Listen on res.close (not req.close, which fires early once the POST body finishes reading in Node 22)
+    res.on('close', () => {
+      if (!res.writableEnded) {
+        clientDisconnected = true;
+      }
     });
 
     writeSse(res, {
@@ -819,6 +1093,7 @@ async function startServer() {
       routedReason: routing.routedReason,
       grounded: needsSearch,
       unlimitedTokens: access.unlimitedTokens,
+      requestId,
     });
 
     try {
@@ -916,9 +1191,23 @@ async function startServer() {
         }
       }
     } catch (error) {
+      const formatted = formatGeminiError(error);
+      logEvent('error', 'chat_stream_gemini_error', {
+        requestId,
+        userId: authedUser?.uid || 'guest',
+        model: routing.model,
+        status: formatted.status,
+        code: formatted.code,
+        error: error instanceof Error ? error.message.slice(0, 300) : String(error).slice(0, 300),
+      });
       if (!clientDisconnected) {
-        const formatted = formatGeminiError(error);
-        writeSse(res, { type: 'error', message: formatted.message, status: formatted.status });
+        writeSse(res, {
+          type: 'error',
+          message: formatted.message,
+          status: formatted.status,
+          code: formatted.code,
+          requestId,
+        });
       }
     } finally {
       if (!res.writableEnded) {
@@ -930,16 +1219,20 @@ async function startServer() {
   // Dedicated coding studio quick action endpoint (never executes user code)
   app.post('/api/code/action', async (req: Request, res: Response) => {
     const startedAt = performance.now();
+    const requestId = String(res.locals.requestId || '');
     let authedUser: AuthenticatedUser | null = null;
     if (req.headers.authorization) {
       try {
-        authedUser = await verifyBearerToken(req.headers.authorization);
-        if (!authedUser) {
-          res.status(401).json({ error: 'Invalid authentication token.' });
-          return;
-        }
-      } catch {
-        res.status(401).json({ error: 'Authentication expired. Please sign in again.' });
+        authedUser = await verifyBearerToken(req.headers.authorization, requestId);
+      } catch (err) {
+        const isUnavailable = err instanceof AuthVerificationError && err.code === 'auth_unavailable';
+        res.status(isUnavailable ? 503 : 401).json({
+          error:
+            err instanceof Error
+              ? err.message
+              : 'Authentication expired. Please sign in again.',
+          requestId,
+        });
         return;
       }
     }
@@ -1012,14 +1305,48 @@ async function startServer() {
       });
     } catch (error) {
       const formatted = formatGeminiError(error);
-      res.status(formatted.status).json({ error: formatted.message });
+      logEvent('error', 'code_action_gemini_error', {
+        requestId,
+        userId: authedUser?.uid || 'guest',
+        action,
+        status: formatted.status,
+        code: formatted.code,
+        error: error instanceof Error ? error.message.slice(0, 300) : String(error).slice(0, 300),
+      });
+      res.status(formatted.status).json({ error: formatted.message, code: formatted.code, requestId });
     }
   });
 
-  app.use((err: Error, _req: Request, res: Response, _next: NextFunction) => {
-    console.error('Server error:', err.message);
+  // Explicit JSON 404 for unknown /api routes (never falls through to HTML index.html)
+  app.all('/api/*', (req: Request, res: Response) => {
+    res.status(404).json({
+      error: `API endpoint not found: ${req.method} ${req.path}`,
+      requestId: res.locals.requestId,
+    });
+  });
+
+  app.use((err: Error & { status?: number; type?: string }, req: Request, res: Response, _next: NextFunction) => {
+    const requestId = String(res.locals.requestId || '');
+    const isTooLarge = err.type === 'entity.too.large' || err.status === 413;
+    const isBadJson = err instanceof SyntaxError && err.status === 400;
+    const status = isTooLarge ? 413 : isBadJson ? 400 : err.status && err.status >= 400 ? err.status : 500;
+    logEvent(status >= 500 ? 'error' : 'warn', 'express_error', {
+      requestId,
+      method: req.method,
+      path: req.path,
+      status,
+      type: err.type,
+      error: err.message.slice(0, 300),
+    });
     if (!res.headersSent) {
-      res.status(500).json({ error: 'Unexpected server error.' });
+      res.status(status).json({
+        error: isTooLarge
+          ? 'Attached files or request payload exceeded the server limit (24 MB total).'
+          : isBadJson
+            ? 'Malformed JSON request body.'
+            : 'Unexpected server error. Please retry.',
+        requestId,
+      });
     }
   });
 
@@ -1045,9 +1372,21 @@ async function startServer() {
     let wsUser: AuthenticatedUser | null = null;
     if (token) {
       try {
-        wsUser = await verifyBearerToken(`Bearer ${token}`);
-      } catch {
-        clientWs.send(JSON.stringify({ type: 'error', message: 'Invalid session token.' }));
+        wsUser = await verifyBearerToken(`Bearer ${token}`, 'ws_live');
+      } catch (err) {
+        logEvent('warn', 'ws_auth_failed', {
+          code: err instanceof AuthVerificationError ? err.code : 'unknown',
+          error: err instanceof Error ? err.message : String(err),
+        });
+        clientWs.send(
+          JSON.stringify({
+            type: 'error',
+            message:
+              err instanceof Error
+                ? err.message
+                : 'Invalid or expired session token. Please sign in again.',
+          })
+        );
         clientWs.close(1008, 'Unauthorized');
         return;
       }

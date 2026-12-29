@@ -93,6 +93,11 @@ import {
   loadPublicConfig,
   syncEnforcementToServer,
 } from './lib/adminService';
+import {
+  apiFetchWithAuthRetry,
+  parseApiError,
+  resolveApiUrl,
+} from './lib/apiClient';
 import { FunAiLogo, Sidebar } from './components/Sidebar';
 import { MarkdownRenderer } from './components/MarkdownRenderer';
 import { VoiceModal } from './components/VoiceModal';
@@ -632,8 +637,8 @@ export default function App() {
         showToast('Database connection appears offline. Check your Firebase config.', 'error');
       }
     });
-    fetch('/api/health')
-      .then((r) => r.json())
+    fetch(resolveApiUrl('/api/health'))
+      .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
       .then((data) => {
         setServerReady({ checked: true, geminiConfigured: Boolean(data.geminiConfigured) });
       })
@@ -743,10 +748,10 @@ export default function App() {
     el.style.height = `${Math.min(el.scrollHeight, 180)}px`;
   }, [input]);
 
-  const getIdToken = useCallback(async () => {
+  const getIdToken = useCallback(async (forceRefresh = false) => {
     if (!auth.currentUser) return null;
     try {
-      return await auth.currentUser.getIdToken();
+      return await auth.currentUser.getIdToken(forceRefresh);
     } catch {
       return null;
     }
@@ -995,35 +1000,50 @@ export default function App() {
       let clientTtft: number | null = null;
 
       try {
-        const token = await getIdToken();
-        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-        if (token) headers.Authorization = `Bearer ${token}`;
+        const sanitizedMessages = historyForApi.slice(-16).map((m) => ({
+          role: m.role,
+          content:
+            m.content.length > SCHEMA_LIMITS.messageContentMaxLength
+              ? m.content.slice(0, SCHEMA_LIMITS.messageContentMaxLength)
+              : m.content,
+        }));
+        const sanitizedMemories =
+          settings.memoryEnabled && user
+            ? memories
+                .map((m) => m.content.trim().slice(0, SCHEMA_LIMITS.memoryContentMaxLength))
+                .filter(Boolean)
+                .slice(0, 25)
+            : [];
 
-        const res = await fetch('/api/chat/stream', {
-          method: 'POST',
-          headers,
-          signal: controller.signal,
-          body: JSON.stringify({
-            messages: historyForApi.slice(-16),
-            model: settings.selectedModel,
-            personality: settings.personality,
-            language: settings.language,
-            mode,
-            searchAutoEnabled: settings.searchAutoEnabled,
-            memoryEnabled: settings.memoryEnabled && Boolean(user),
-            memories: settings.memoryEnabled && user ? memories.map((m) => m.content) : [],
-            attachments: apiAttachments.map((a) => ({
-              name: a.name,
-              mimeType: a.mimeType,
-              size: a.size,
-              base64Data: a.base64Data,
-            })),
-          }),
+        const res = await apiFetchWithAuthRetry({
+          path: '/api/chat/stream',
+          getIdToken,
+          init: {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            signal: controller.signal,
+            body: JSON.stringify({
+              messages: sanitizedMessages,
+              model: settings.selectedModel,
+              personality: settings.personality,
+              language: settings.language,
+              mode,
+              searchAutoEnabled: settings.searchAutoEnabled,
+              memoryEnabled: settings.memoryEnabled && Boolean(user),
+              memories: sanitizedMemories,
+              attachments: apiAttachments.map((a) => ({
+                name: a.name,
+                mimeType: a.mimeType,
+                size: a.size,
+                base64Data: a.base64Data,
+              })),
+            }),
+          },
         });
 
         if (!res.ok || !res.body) {
-          const errData = await res.json().catch(() => ({ error: 'Request failed.' }));
-          throw new Error(errData.error || `Server responded with ${res.status}`);
+          const parsedErr = await parseApiError(res);
+          throw new Error(parsedErr.message);
         }
 
         const reader = res.body.getReader();

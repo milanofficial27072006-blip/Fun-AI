@@ -14,6 +14,7 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import { db } from './firebase';
+import { parseApiError, resolveApiUrl } from './apiClient';
 import { ADMIN_EMAIL, isAdminEmail, SCHEMA_LIMITS } from '../shared/config';
 import {
   DEFAULT_FEATURE_FLAGS,
@@ -639,7 +640,7 @@ export async function syncEnforcementToServer(
   payload: EnforcementSyncPayload
 ): Promise<{ ok: boolean; syncedAt?: string; error?: string }> {
   try {
-    const resp = await fetch('/api/admin/sync-enforcement', {
+    const resp = await fetch(resolveApiUrl('/api/admin/sync-enforcement'), {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -647,14 +648,14 @@ export async function syncEnforcementToServer(
       },
       body: JSON.stringify(payload),
     });
+    if (!resp.ok) {
+      const parsedErr = await parseApiError(resp);
+      return { ok: false, error: parsedErr.message };
+    }
     const data = (await resp.json().catch(() => ({}))) as {
       ok?: boolean;
       syncedAt?: string;
-      error?: string;
     };
-    if (!resp.ok) {
-      return { ok: false, error: data.error || 'Could not sync enforcement rules to server.' };
-    }
     return { ok: true, syncedAt: data.syncedAt };
   } catch {
     return { ok: false, error: 'Network error while syncing enforcement rules.' };

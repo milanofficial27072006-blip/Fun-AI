@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Mic, MicOff, PhoneOff, Square, Volume2, X } from 'lucide-react';
+import { resolveWsUrl } from '../lib/apiClient';
 import type { LanguagePreference, PersonalityMode, VoiceName } from '../shared/config';
 
 interface VoiceModalProps {
@@ -9,7 +10,7 @@ interface VoiceModalProps {
   speechSpeed: number;
   personality: PersonalityMode;
   language: LanguagePreference;
-  getIdToken: () => Promise<string | null>;
+  getIdToken: (forceRefresh?: boolean) => Promise<string | null>;
 }
 
 type VoiceStatus = 'idle' | 'connecting' | 'connected' | 'error' | 'mic_denied';
@@ -220,8 +221,7 @@ export const VoiceModal: React.FC<VoiceModalProps> = ({
     }
 
     try {
-      const token = await getIdToken();
-      const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const token = await getIdToken(false);
       const qs = new URLSearchParams({
         voice: voiceName,
         personality,
@@ -229,7 +229,7 @@ export const VoiceModal: React.FC<VoiceModalProps> = ({
       });
       if (token) qs.set('token', token);
 
-      const ws = new WebSocket(`${protocol}//${window.location.host}/ws/live?${qs.toString()}`);
+      const ws = new WebSocket(resolveWsUrl('/ws/live', qs));
       wsRef.current = ws;
 
       const outputCtx = new AudioContext({ sampleRate: 24000 });

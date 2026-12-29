@@ -22,6 +22,7 @@ import {
   X,
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
+import { resolveApiUrl } from '../lib/apiClient';
 import { ADMIN_EMAIL, isAdminEmail } from '../shared/config';
 import {
   DEFAULT_PRIVATE_CONFIG,
@@ -202,7 +203,9 @@ export const AdminPage: React.FC<AdminPageProps> = ({
         loadPrivateConfig(),
         listAnnouncements(),
         listAuditLogs(200),
-        fetch('/api/health').then((r) => r.json()).catch(() => ({ ok: false })),
+        fetch(resolveApiUrl('/api/health'))
+          .then((r) => (r.ok ? r.json() : { ok: false }))
+          .catch(() => ({ ok: false })),
       ]);
       setUsers(userRows);
       setPublicConfig(pubCfg);

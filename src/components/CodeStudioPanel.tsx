@@ -12,6 +12,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { MarkdownRenderer } from './MarkdownRenderer';
+import { apiFetchWithAuthRetry, parseApiError } from '../lib/apiClient';
 import type { LanguagePreference, PersonalityMode } from '../shared/config';
 
 interface CodeStudioPanelProps {
@@ -22,7 +23,7 @@ interface CodeStudioPanelProps {
   initialAction?: 'explain' | 'debug' | 'optimize' | 'review' | null;
   personality: PersonalityMode;
   userLanguage: LanguagePreference;
-  getIdToken: () => Promise<string | null>;
+  getIdToken: (forceRefresh?: boolean) => Promise<string | null>;
 }
 
 const CODE_LANGUAGES = [
@@ -84,32 +85,33 @@ export const CodeStudioPanel: React.FC<CodeStudioPanelProps> = ({
     setResponseMs(null);
 
     try {
-      const token = await getIdToken();
-      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-      if (token) headers.Authorization = `Bearer ${token}`;
-
-      const res = await fetch('/api/code/action', {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({
-          action,
-          language: activeLang,
-          code: activeCode,
-          personality,
-          userLanguage,
-        }),
+      const res = await apiFetchWithAuthRetry({
+        path: '/api/code/action',
+        getIdToken,
+        init: {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action,
+            language: activeLang,
+            code: activeCode,
+            personality,
+            userLanguage,
+          }),
+        },
       });
-      const data = await res.json();
       if (!res.ok) {
-        setError(data.error || 'Analysis failed. Please try again.');
+        const parsedErr = await parseApiError(res);
+        setError(parsedErr.message);
       } else {
+        const data = (await res.json().catch(() => ({}))) as { result?: string; totalMs?: number };
         setOutput(data.result || '');
         if (typeof data.totalMs === 'number') {
           setResponseMs(data.totalMs);
         }
       }
     } catch {
-      setError('Network error while analyzing code.');
+      setError('Network error while analyzing code. Please check your connection and retry.');
     } finally {
       setLoadingAction(null);
     }
