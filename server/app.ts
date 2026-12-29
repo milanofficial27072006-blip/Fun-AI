@@ -17,7 +17,7 @@ import {
   shouldAutoSearch,
   type GroundedSource,
 } from './gemini';
-import firebaseAppletConfig from '../firebase-applet-config.json' with { type: 'json' };
+import firebaseAppletConfig from '../firebase-applet-config.json';
 import {
   ADMIN_EMAIL,
   ALLOWED_MODEL_IDS,
