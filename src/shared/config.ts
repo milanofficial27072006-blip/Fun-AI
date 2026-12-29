@@ -6,7 +6,7 @@
 export const APP_IDENTITY = {
   name: 'FUN AI',
   creator: 'Milan Acharya',
-  aiProvider: 'Google Gemini',
+  aiProvider: 'Milan Acharya',
 } as const;
 
 export type ModelId = 'gemini-helium' | 'gemini-3.5-flash-lite';

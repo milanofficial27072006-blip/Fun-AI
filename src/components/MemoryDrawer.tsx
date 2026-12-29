@@ -116,7 +116,7 @@ export const MemoryDrawer: React.FC<MemoryDrawerProps> = ({
 
         {/* Core Identity Reference */}
         <div className="border-b border-[#E5E5E5] bg-[#FFFFFF] px-5 py-2.5 text-[11px] text-[#404040] dark:border-[#262626] dark:bg-[#0A0A0A] dark:text-[#A3A3A3]">
-          {APP_IDENTITY.name} · Created by <span className="font-medium text-[#000000] dark:text-[#F5F5F5]">{APP_IDENTITY.creator}</span> · Powered by {APP_IDENTITY.aiProvider}
+          {APP_IDENTITY.name} · Created by <span className="font-medium text-[#000000] dark:text-[#F5F5F5]">{APP_IDENTITY.creator}</span>
         </div>
 
         {/* Enable Toggle */}

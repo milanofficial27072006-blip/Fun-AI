@@ -302,8 +302,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <span className="font-medium text-[#000000] dark:text-[#F5F5F5]">{APP_IDENTITY.name}</span>
             <span aria-hidden="true"> · </span>
             Created by <span className="font-medium text-[#000000] dark:text-[#F5F5F5]">{APP_IDENTITY.creator}</span>
-            <span aria-hidden="true"> · </span>
-            AI technology by {APP_IDENTITY.aiProvider}
           </section>
 
           {/* Data Deletion */}

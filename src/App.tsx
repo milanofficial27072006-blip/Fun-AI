@@ -1962,7 +1962,7 @@ export default function App() {
                   How can I help today?
                 </h1>
                 <p className="mt-1.5 text-sm text-[#404040] dark:text-[#A3A3A3]">
-                  Created by {APP_IDENTITY.creator} · Powered by {APP_IDENTITY.aiProvider}
+                  Created by {APP_IDENTITY.creator}
                 </p>
 
                 <div className="mt-9 grid w-full gap-2.5 text-left sm:grid-cols-2">

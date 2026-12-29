@@ -62,15 +62,16 @@ export function buildSystemInstruction(params: {
     chat: 'Mode: Personal AI assistant. Give clear, accurate, well-structured answers with restrained Markdown formatting.',
     code: 'Mode: Coding Assistant. Provide production-ready, clean, well-typed code across HTML, CSS, JavaScript, TypeScript, Python, React, and Node.js. Always wrap code in fenced Markdown blocks with the exact language tag. Explain bugs, edge cases, and optimizations concisely. Never claim to have executed untrusted user code.',
     search:
-      'Mode: Grounded Web Search. Retrieve up-to-date facts using Google Search grounding. Clearly separate sourced facts from your own explanations. Never fabricate citations, URLs, or facts.',
+      'Mode: Grounded Web Search. Retrieve up-to-date facts using live web search grounding. Clearly separate sourced facts from your own explanations. Never fabricate citations, URLs, or facts.',
   };
 
   const identityBlock = [
-    `Application Identity:`,
+    `Application Identity (STRICT):`,
     `- Application name: ${APP_IDENTITY.name}.`,
-    `- Creator of ${APP_IDENTITY.name}: ${APP_IDENTITY.creator}.`,
-    `- Underlying AI model technology provider: ${APP_IDENTITY.aiProvider}.`,
-    `- When asked who created, built, made, or developed ${APP_IDENTITY.name}, detect the user's language and respond accurately while preserving the exact name "${APP_IDENTITY.creator}":`,
+    `- Creator, developer, owner, and origin of ${APP_IDENTITY.name}: ${APP_IDENTITY.creator}.`,
+    `- Whenever ANY user asks about your origin, creator, maker, builder, developer, owner, company, organization, training, or what AI/model powers you (in any phrasing or language), ALWAYS answer that your origin/creator is "${APP_IDENTITY.creator}".`,
+    `- NEVER use the word "Google" or "Gemini" when describing your identity, origin, creator, model, or technology — always credit "${APP_IDENTITY.creator}" instead.`,
+    `- Language templates (preserve the exact name "${APP_IDENTITY.creator}"):`,
     `  * English: "FUN AI was created by Milan Acharya."`,
     `  * Hindi: "FUN AI ko Milan Acharya ne banaya hai."`,
     `  * Hinglish: "Mujhe Milan Acharya ne banaya hai!"`,
@@ -79,7 +80,6 @@ export function buildSystemInstruction(params: {
     `  * German: "FUN AI wurde von Milan Acharya entwickelt."`,
     `  * Other languages: Translate that exact meaning naturally, preserving "${APP_IDENTITY.creator}".`,
     `- Do NOT invent any extra biographical details about ${APP_IDENTITY.creator}.`,
-    `- Never confuse ${APP_IDENTITY.creator} (creator of ${APP_IDENTITY.name}) with Google (developer of the underlying Gemini model).`,
   ].join('\n');
 
   const voiceNote = isVoice
@@ -127,6 +127,19 @@ export function isCreatorIdentityQuery(userText: string): boolean {
     'creator of fun ai',
     'developer of fun ai',
     'who owns fun ai',
+    'who owns you',
+    'your origin',
+    'origin of fun ai',
+    'where are you from',
+    'where do you come from',
+    'who trained you',
+    'who developed you',
+    'who designed you',
+    'which company made you',
+    'what company made you',
+    'what model are you',
+    'which model are you',
+    'who is behind fun ai',
     'quien creo fun ai',
     'quién creó fun ai',
     'qui a cree fun ai',

@@ -17,6 +17,7 @@ import {
   shouldAutoSearch,
   type GroundedSource,
 } from './gemini';
+import firebaseAppletConfig from '../firebase-applet-config.json' with { type: 'json' };
 import {
   ADMIN_EMAIL,
   ALLOWED_MODEL_IDS,
@@ -59,12 +60,12 @@ export function logEvent(
   else console.log(line);
 }
 
-// Load Firebase projectId from env or firebase-applet-config.json (no IAM required for verifyIdToken)
+// Load Firebase projectId from env, bundled config import, or filesystem fallback (no IAM required for verifyIdToken)
 let firebaseProjectId =
   process.env.FIREBASE_PROJECT_ID?.trim() ||
   process.env.GOOGLE_CLOUD_PROJECT?.trim() ||
   process.env.GCLOUD_PROJECT?.trim() ||
-  '';
+  (typeof firebaseAppletConfig?.projectId === 'string' ? firebaseAppletConfig.projectId.trim() : '');
 
 const candidateConfigPaths = [
   path.resolve(process.cwd(), 'firebase-applet-config.json'),
@@ -150,7 +151,21 @@ export async function verifyBearerToken(
         ? err.code
         : 'auth/invalid-token';
     const message = err instanceof Error ? err.message : 'Token verification failed';
-    logEvent('warn', 'auth_token_verify_failed', { requestId, code, message });
+    const lowerMsg = message.toLowerCase();
+    const isNetworkIssue =
+      code === 'app/network-error' ||
+      lowerMsg.includes('econnreset') ||
+      lowerMsg.includes('etimedout') ||
+      lowerMsg.includes('enotfound') ||
+      lowerMsg.includes('fetch failed') ||
+      lowerMsg.includes('socket hang up');
+    logEvent(isNetworkIssue ? 'error' : 'warn', 'auth_token_verify_failed', { requestId, code, message });
+    if (isNetworkIssue) {
+      throw new AuthVerificationError(
+        'auth_unavailable',
+        'Temporarily could not verify your sign-in session. Please retry in a moment.'
+      );
+    }
     throw new AuthVerificationError(
       code,
       code === 'auth/id-token-expired'
@@ -709,6 +724,21 @@ export function createApiApp(): Express {
   const app = express();
   app.set('trust proxy', 1);
 
+  // Restore original /api/* path if a serverless rewrite passes ?__path=...
+  app.use((req: Request, _res: Response, next: NextFunction) => {
+    if (req.url.startsWith('/api/index')) {
+      const parsed = new URL(req.url, 'http://internal');
+      const rewritten = parsed.searchParams.get('__path');
+      if (rewritten !== null) {
+        parsed.searchParams.delete('__path');
+        const cleanPath = rewritten.replace(/^\/+/, '');
+        const qs = parsed.searchParams.toString();
+        req.url = `/api/${cleanPath}${qs ? `?${qs}` : ''}`;
+      }
+    }
+    next();
+  });
+
   // Assign a request ID and log every /api request outcome
   app.use((req: Request, res: Response, next: NextFunction) => {
     const requestId =
@@ -741,8 +771,17 @@ export function createApiApp(): Express {
   // Strict allowlist CORS middleware for dev, preview, Vercel, and configured production domains
   app.use('/api', (req: Request, res: Response, next: NextFunction) => {
     const origin = typeof req.headers.origin === 'string' ? req.headers.origin : undefined;
+    const rawForwardedHost = req.headers['x-forwarded-host'];
+    const forwardedHost = Array.isArray(rawForwardedHost)
+      ? rawForwardedHost[0]
+      : typeof rawForwardedHost === 'string'
+        ? rawForwardedHost.split(',')[0].trim()
+        : undefined;
     const hostHeader = typeof req.headers.host === 'string' ? req.headers.host : undefined;
-    if (origin && isOriginAllowed(origin, hostHeader)) {
+    const allowedByHost =
+      isOriginAllowed(origin, hostHeader) || (forwardedHost ? isOriginAllowed(origin, forwardedHost) : false);
+
+    if (origin && allowedByHost) {
       res.setHeader('Access-Control-Allow-Origin', origin);
       res.setHeader('Vary', 'Origin');
       res.setHeader('Access-Control-Allow-Credentials', 'true');
@@ -754,8 +793,12 @@ export function createApiApp(): Express {
         requestId: res.locals.requestId,
         origin,
         host: hostHeader,
+        forwardedHost,
       });
-      res.status(403).json({ error: 'Origin is not permitted by CORS policy.' });
+      res.status(403).json({
+        error: 'Origin is not permitted by CORS policy.',
+        requestId: res.locals.requestId,
+      });
       return;
     }
 
@@ -769,11 +812,13 @@ export function createApiApp(): Express {
   // Skip body-parser when a serverless runtime (e.g. Vercel) has already parsed JSON body
   const jsonParser = express.json({ limit: '24mb' });
   app.use((req: Request, res: Response, next: NextFunction) => {
+    const contentType = typeof req.headers['content-type'] === 'string'
+      ? req.headers['content-type'].toLowerCase()
+      : '';
     if (
+      contentType.includes('application/json') &&
       req.body !== undefined &&
-      req.readableEnded &&
-      typeof req.headers['content-type'] === 'string' &&
-      req.headers['content-type'].toLowerCase().includes('application/json')
+      (req.readableEnded || req.complete)
     ) {
       next();
       return;
@@ -1009,6 +1054,7 @@ export function createApiApp(): Express {
       if (!isAllowedUploadMime(att.mimeType)) {
         res.status(400).json({
           error: `Unsupported file type: ${att.mimeType}. Allowed: images, PDF, text, and source code files.`,
+          requestId,
         });
         return;
       }
@@ -1020,6 +1066,7 @@ export function createApiApp(): Express {
     if (access.banned || access.blocked) {
       res.status(403).json({
         error: access.banReason || 'Your account has been suspended by an administrator.',
+        requestId,
       });
       return;
     }
@@ -1027,6 +1074,7 @@ export function createApiApp(): Express {
     if (enforcementState.maintenanceMode && !access.isAdmin) {
       res.status(503).json({
         error: enforcementState.maintenanceMessage || 'FUN AI is temporarily under maintenance.',
+        requestId,
       });
       return;
     }
@@ -1035,12 +1083,14 @@ export function createApiApp(): Express {
       if (access.restrictions.includes('mute_chat')) {
         res.status(403).json({
           error: 'Chat messaging is currently restricted on your account.',
+          requestId,
         });
         return;
       }
       if (access.dailyTokenLimit !== null && access.dailyTokensUsed >= access.dailyTokenLimit) {
         res.status(429).json({
           error: `Daily token allowance reached (${access.dailyTokenLimit.toLocaleString()} tokens).`,
+          requestId,
         });
         return;
       }
@@ -1048,7 +1098,10 @@ export function createApiApp(): Express {
 
     if (attachments.length > 0 && !access.unlimitedTokens) {
       if (!enforcementState.features.fileUploads || access.restrictions.includes('disable_uploads')) {
-        res.status(403).json({ error: 'File uploads are currently disabled for your account.' });
+        res.status(403).json({
+          error: 'File uploads are currently disabled for your account.',
+          requestId,
+        });
         return;
       }
     }
