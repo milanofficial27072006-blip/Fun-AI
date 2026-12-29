@@ -49,27 +49,18 @@ interface SidebarProps {
   onSignOut: () => void;
 }
 
-/** Minimal geometric FUN AI brand mark (monochrome, crisp at any size). */
+/** FUN AI brand logo mark using the official app icon. */
 export function FunAiLogo({ size = 28 }: { size?: number }) {
   return (
-    <div
+    <img
+      src="/assets/aistudio/Blue_Chatbot_Sparkle_Icon_dbf4c54a.png"
+      alt="FUN AI"
+      width={size}
+      height={size}
       style={{ width: size, height: size }}
-      className="flex shrink-0 items-center justify-center rounded-md bg-[#171717] text-[#FFFFFF] dark:bg-[#F5F5F5] dark:text-[#171717]"
-      aria-hidden="true"
-    >
-      <svg
-        width={Math.round(size * 0.56)}
-        height={Math.round(size * 0.56)}
-        viewBox="0 0 24 24"
-        fill="none"
-        xmlns="http://www.w3.org/2000/svg"
-      >
-        <path
-          d="M5 5H19V8.5H9V11.25H16.5V14.75H9V19.5H5V5Z"
-          fill="currentColor"
-        />
-      </svg>
-    </div>
+      className="shrink-0 rounded-lg bg-white object-contain p-0.5 ring-1 ring-black/5 dark:ring-white/10"
+      draggable={false}
+    />
   );
 }
 
