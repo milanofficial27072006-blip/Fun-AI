@@ -25,7 +25,13 @@ import {
   type SearchSource,
   type UserSettings,
 } from '../shared/types';
-import { SCHEMA_LIMITS, type ChatMode, type PersonalityMode } from '../shared/config';
+import {
+  ALLOWED_MODEL_IDS,
+  SCHEMA_LIMITS,
+  type ChatMode,
+  type ModelId,
+  type PersonalityMode,
+} from '../shared/config';
 
 function makeSafeId(prefix: string): string {
   const rand =
@@ -132,19 +138,40 @@ export async function loadUserSettings(uid: string): Promise<UserSettings> {
       return { ...DEFAULT_USER_SETTINGS, userId: uid };
     }
     const data = snap.data();
+    const personality = ['friendly', 'savage', 'serious', 'balanced'].includes(data.personality)
+      ? data.personality
+      : DEFAULT_USER_SETTINGS.personality;
+    const language = ['auto', 'en', 'hi', 'hinglish'].includes(data.language)
+      ? data.language
+      : DEFAULT_USER_SETTINGS.language;
+    const theme = data.theme === 'dark' || data.theme === 'light'
+      ? data.theme
+      : DEFAULT_USER_SETTINGS.theme;
+    const voiceName = ['Zephyr', 'Puck', 'Charon', 'Kore', 'Fenrir', 'Aoede'].includes(data.voiceName)
+      ? data.voiceName
+      : DEFAULT_USER_SETTINGS.voiceName;
+    const speechSpeed =
+      typeof data.speechSpeed === 'number' && data.speechSpeed >= 0.75 && data.speechSpeed <= 1.5
+        ? data.speechSpeed
+        : DEFAULT_USER_SETTINGS.speechSpeed;
+    const selectedModel: ModelId =
+      typeof data.selectedModel === 'string' && ALLOWED_MODEL_IDS.includes(data.selectedModel)
+        ? (data.selectedModel as ModelId)
+        : DEFAULT_USER_SETTINGS.selectedModel;
+
     return {
       userId: uid,
-      personality: data.personality ?? DEFAULT_USER_SETTINGS.personality,
-      language: data.language ?? DEFAULT_USER_SETTINGS.language,
-      theme: data.theme ?? DEFAULT_USER_SETTINGS.theme,
-      voiceName: data.voiceName ?? DEFAULT_USER_SETTINGS.voiceName,
-      speechSpeed: typeof data.speechSpeed === 'number' ? data.speechSpeed : DEFAULT_USER_SETTINGS.speechSpeed,
+      personality,
+      language,
+      theme,
+      voiceName,
+      speechSpeed,
       memoryEnabled: typeof data.memoryEnabled === 'boolean' ? data.memoryEnabled : DEFAULT_USER_SETTINGS.memoryEnabled,
       searchAutoEnabled:
         typeof data.searchAutoEnabled === 'boolean'
           ? data.searchAutoEnabled
           : DEFAULT_USER_SETTINGS.searchAutoEnabled,
-      selectedModel: data.selectedModel ?? DEFAULT_USER_SETTINGS.selectedModel,
+      selectedModel,
     };
   } catch (error) {
     handleFirestoreError(error, OperationType.GET, path);

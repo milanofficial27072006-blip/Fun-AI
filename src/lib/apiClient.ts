@@ -141,22 +141,29 @@ export async function apiFetchWithAuthRetry(params: {
 
   const credentialsMode: RequestCredentials = API_BASE_URL ? 'omit' : 'same-origin';
 
-  const firstRes = await fetch(url, {
-    ...init,
-    headers: firstHeaders,
-    credentials: credentialsMode,
-  });
+  const runFetch = async (headers: Record<string, string>) => {
+    try {
+      return await fetch(url, {
+        ...init,
+        headers,
+        credentials: credentialsMode,
+      });
+    } catch (err) {
+      if ((err as Error)?.name === 'AbortError') throw err;
+      throw new Error(
+        'Could not reach the FUN AI server. Check your internet connection and retry.'
+      );
+    }
+  };
+
+  const firstRes = await runFetch(firstHeaders);
 
   if (firstRes.status === 401 && firstToken) {
     const refreshedToken = await getIdToken(true);
     if (refreshedToken && refreshedToken !== firstToken) {
       const retryHeaders: Record<string, string> = { ...(init.headers || {}) };
       retryHeaders.Authorization = `Bearer ${refreshedToken}`;
-      return fetch(url, {
-        ...init,
-        headers: retryHeaders,
-        credentials: credentialsMode,
-      });
+      return runFetch(retryHeaders);
     }
   }
 

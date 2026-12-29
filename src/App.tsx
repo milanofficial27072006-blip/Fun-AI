@@ -1043,7 +1043,19 @@ export default function App() {
 
         if (!res.ok || !res.body) {
           const parsedErr = await parseApiError(res);
-          throw new Error(parsedErr.message);
+          const refSuffix = parsedErr.requestId ? ` (ref: ${parsedErr.requestId})` : '';
+          throw new Error(`${parsedErr.message}${refSuffix}`);
+        }
+
+        const contentType = (res.headers.get('content-type') || '').toLowerCase();
+        if (!contentType.includes('text/event-stream')) {
+          const parsedErr = await parseApiError(res);
+          const refSuffix = parsedErr.requestId ? ` (ref: ${parsedErr.requestId})` : '';
+          throw new Error(
+            contentType.includes('text/html')
+              ? `The AI server returned a web page instead of a stream (${res.status}). Reload or republish the app.${refSuffix}`
+              : `${parsedErr.message}${refSuffix}`
+          );
         }
 
         const reader = res.body.getReader();
@@ -1100,7 +1112,10 @@ export default function App() {
                   setPendingMemory(event.suggestion as MemorySuggestion);
                 } else if (event.type === 'error') {
                   streamErrored = true;
-                  throw new Error(event.message || 'Streaming error from Gemini.');
+                  const refSuffix = typeof event.requestId === 'string' && event.requestId
+                    ? ` (ref: ${event.requestId})`
+                    : '';
+                  throw new Error(`${event.message || 'Streaming error from Gemini.'}${refSuffix}`);
                 }
               } catch (parseErr) {
                 if (streamErrored) throw parseErr;
