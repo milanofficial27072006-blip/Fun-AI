@@ -1,0 +1,6 @@
+{
+  "name": "FUN AI",
+  "description": "Your Smartest Friend, With Attitude. A personal AI assistant powered by Gemini with streaming chat, Hinglish/Hindi/English personality, Google Search grounding, real-time Live voice, coding studio, persistent memory, and multimodal file analysis.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

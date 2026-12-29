@@ -1,0 +1,422 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated user profile stored privately per user.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID matching the document ID."
+        },
+        "displayName": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "User display name."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 254,
+          "description": "User email address (PII, owner-read only)."
+        },
+        "photoURL": {
+          "type": "string",
+          "maxLength": 1000,
+          "description": "Optional profile avatar URL."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last update timestamp."
+        }
+      },
+      "required": ["uid", "displayName", "email", "photoURL", "createdAt", "updatedAt"]
+    },
+    "UserSettings": {
+      "title": "UserSettings",
+      "description": "User preferences for personality, language, theme, voice, model, and memory.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "personality": {
+          "type": "string",
+          "enum": ["friendly", "savage", "serious", "balanced"]
+        },
+        "language": {
+          "type": "string",
+          "enum": ["auto", "en", "hi", "hinglish"]
+        },
+        "theme": {
+          "type": "string",
+          "enum": ["dark", "light"]
+        },
+        "voiceName": {
+          "type": "string",
+          "enum": ["Zephyr", "Puck", "Charon", "Kore", "Fenrir", "Aoede"]
+        },
+        "speechSpeed": {
+          "type": "number"
+        },
+        "memoryEnabled": {
+          "type": "boolean"
+        },
+        "searchAutoEnabled": {
+          "type": "boolean"
+        },
+        "selectedModel": {
+          "type": "string",
+          "enum": ["gemini-helium", "gemini-3.5-flash-lite"]
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "userId",
+        "personality",
+        "language",
+        "theme",
+        "voiceName",
+        "speechSpeed",
+        "memoryEnabled",
+        "searchAutoEnabled",
+        "selectedModel",
+        "updatedAt"
+      ]
+    },
+    "Conversation": {
+      "title": "Conversation",
+      "description": "A saved chat thread owned by a user.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 140
+        },
+        "mode": {
+          "type": "string",
+          "enum": ["chat", "code", "search"]
+        },
+        "personality": {
+          "type": "string",
+          "enum": ["friendly", "savage", "serious", "balanced"]
+        },
+        "lastMessagePreview": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "messageCount": {
+          "type": "integer"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "userId",
+        "title",
+        "mode",
+        "personality",
+        "lastMessagePreview",
+        "messageCount",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Message": {
+      "title": "Message",
+      "description": "An individual message within a conversation subcollection.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "conversationId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "role": {
+          "type": "string",
+          "enum": ["user", "assistant"]
+        },
+        "content": {
+          "type": "string",
+          "maxLength": 60000
+        },
+        "mode": {
+          "type": "string",
+          "enum": ["chat", "code", "search"]
+        },
+        "model": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "sources": {
+          "type": "array"
+        },
+        "attachments": {
+          "type": "array"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "userId",
+        "conversationId",
+        "role",
+        "content",
+        "mode",
+        "model",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "MemoryItem": {
+      "title": "MemoryItem",
+      "description": "A user-approved persistent memory entry.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "category": {
+          "type": "string",
+          "enum": ["preference", "language", "project", "fact"]
+        },
+        "content": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "source": {
+          "type": "string",
+          "enum": ["user", "assistant_approved"]
+        },
+        "sensitive": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "userId",
+        "category",
+        "content",
+        "source",
+        "sensitive",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "GameStats": {
+      "title": "GameStats",
+      "description": "Per-user game statistics, high scores, favorites, recently played games, and achievements.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "totalPlayed": {
+          "type": "integer"
+        },
+        "totalWins": {
+          "type": "integer"
+        },
+        "highScores": {
+          "type": "object"
+        },
+        "playCounts": {
+          "type": "object"
+        },
+        "favorites": {
+          "type": "array"
+        },
+        "recentlyPlayed": {
+          "type": "array"
+        },
+        "achievements": {
+          "type": "array"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "userId",
+        "totalPlayed",
+        "totalWins",
+        "highScores",
+        "playCounts",
+        "favorites",
+        "recentlyPlayed",
+        "achievements",
+        "updatedAt"
+      ]
+    },
+    "AdminUserControl": {
+      "title": "AdminUserControl",
+      "description": "Admin-managed restriction, ban, plan override, role, and token limit settings per user account.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "maxLength": 254 },
+        "status": { "type": "string", "enum": ["active", "restricted", "banned"] },
+        "banReason": { "type": "string", "maxLength": 400 },
+        "restrictions": { "type": "array" },
+        "role": { "type": "string", "enum": ["user", "vip", "moderator", "admin"] },
+        "planOverride": { "type": "string", "enum": ["free", "plus", "pro", "business", "vip"] },
+        "tokenLimit": { "type": "integer" },
+        "unlimitedTokens": { "type": "boolean" },
+        "adminNote": { "type": "string", "maxLength": 1000 },
+        "updatedBy": { "type": "string", "maxLength": 254 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "userId", "email", "status", "banReason", "restrictions", "role",
+        "planOverride", "tokenLimit", "unlimitedTokens", "adminNote", "updatedBy", "updatedAt"
+      ]
+    },
+    "AppPublicConfig": {
+      "title": "AppPublicConfig",
+      "description": "Non-PII global platform maintenance state and feature toggles.",
+      "type": "object",
+      "properties": {
+        "maintenanceMode": { "type": "boolean" },
+        "maintenanceMessage": { "type": "string", "maxLength": 400 },
+        "features": { "type": "object" },
+        "updatedBy": { "type": "string", "maxLength": 254 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["maintenanceMode", "maintenanceMessage", "features", "updatedBy", "updatedAt"]
+    },
+    "AdminPrivateConfig": {
+      "title": "AdminPrivateConfig",
+      "description": "Admin-only default token caps, upload limits, and email blocklist.",
+      "type": "object",
+      "properties": {
+        "defaultTokenLimits": { "type": "object" },
+        "maxUploadMb": { "type": "integer" },
+        "blockedEmails": { "type": "array" },
+        "updatedBy": { "type": "string", "maxLength": 254 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["defaultTokenLimits", "maxUploadMb", "blockedEmails", "updatedBy", "updatedAt"]
+    },
+    "AdminAnnouncement": {
+      "title": "AdminAnnouncement",
+      "description": "Platform-wide broadcast announcements published by the admin.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "maxLength": 120 },
+        "message": { "type": "string", "maxLength": 600 },
+        "tone": { "type": "string", "enum": ["info", "warning", "maintenance"] },
+        "active": { "type": "boolean" },
+        "createdBy": { "type": "string", "maxLength": 254 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "message", "tone", "active", "createdBy", "createdAt", "updatedAt"]
+    },
+    "AdminAuditLog": {
+      "title": "AdminAuditLog",
+      "description": "Immutable log of administrative actions.",
+      "type": "object",
+      "properties": {
+        "actorEmail": { "type": "string", "maxLength": 254 },
+        "action": { "type": "string", "maxLength": 80 },
+        "target": { "type": "string", "maxLength": 254 },
+        "details": { "type": "string", "maxLength": 600 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["actorEmail", "action", "target", "details", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user profile documents containing PII restricted strictly to the owning user or verified admin."
+    },
+    "/users/{userId}/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/UserSettings" },
+      "description": "Per-user AI assistant preferences."
+    },
+    "/users/{userId}/conversations/{conversationId}": {
+      "schema": { "$ref": "#/entities/Conversation" },
+      "description": "Per-user conversation threads."
+    },
+    "/users/{userId}/conversations/{conversationId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/Message" },
+      "description": "Messages belonging to a specific user conversation."
+    },
+    "/users/{userId}/memories/{memoryId}": {
+      "schema": { "$ref": "#/entities/MemoryItem" },
+      "description": "User-approved long-term memories."
+    },
+    "/users/{userId}/gameStats/{statId}": {
+      "schema": { "$ref": "#/entities/GameStats" },
+      "description": "Per-user interactive game statistics, high scores, favorites, and achievements."
+    },
+    "/adminUserControls/{userId}": {
+      "schema": { "$ref": "#/entities/AdminUserControl" },
+      "description": "Admin-managed bans, restrictions, role tags, and token limits per user."
+    },
+    "/appConfig/{configId}": {
+      "schema": { "$ref": "#/entities/AppPublicConfig" },
+      "description": "Global maintenance status and feature toggles readable by signed-in users, writable by admin."
+    },
+    "/adminConfig/{configId}": {
+      "schema": { "$ref": "#/entities/AdminPrivateConfig" },
+      "description": "Private admin configuration including token caps and blocklists."
+    },
+    "/adminAnnouncements/{announcementId}": {
+      "schema": { "$ref": "#/entities/AdminAnnouncement" },
+      "description": "Broadcast announcements created by the admin."
+    },
+    "/adminAuditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AdminAuditLog" },
+      "description": "Immutable administrative action audit trail."
+    }
+  }
+}
