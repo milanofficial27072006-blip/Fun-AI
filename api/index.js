@@ -1,5 +1,4 @@
 // server/app.ts
-import "dotenv/config";
 import fs from "fs";
 import path from "path";
 import crypto from "crypto";
@@ -8,8 +7,6 @@ import { performance } from "perf_hooks";
 import express from "express";
 import { ipKeyGenerator, rateLimit } from "express-rate-limit";
 import { z } from "zod";
-import { getApp, getApps, initializeApp } from "firebase-admin/app";
-import { getAuth as getAdminAuth } from "firebase-admin/auth";
 
 // server/gemini.ts
 import { GoogleGenAI } from "@google/genai";
@@ -391,11 +388,40 @@ for (const cfgPath of candidateConfigPaths) {
     });
   }
 }
-var adminApp = firebaseProjectId && firebaseProjectId !== "remixed-project-id" ? getApps().length ? getApp() : initializeApp({ projectId: firebaseProjectId }) : null;
+var adminApp = Boolean(firebaseProjectId && firebaseProjectId !== "remixed-project-id");
 if (!adminApp) {
   logEvent("warn", "firebase_admin_not_initialized", {
     reason: "Missing valid Firebase projectId. Authenticated bearer tokens cannot be verified."
   });
+}
+var GOOGLE_SECURETOKEN_CERTS_URL = "https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com";
+var cachedCerts = null;
+var cachedCertsExpiresAt = 0;
+function parseMaxAgeSeconds(cacheControl) {
+  if (!cacheControl) return 3600;
+  const match = cacheControl.match(/max-age=(\d+)/i);
+  if (!match) return 3600;
+  const parsed = Number(match[1]);
+  return Number.isFinite(parsed) && parsed > 60 ? Math.min(parsed, 86400) : 3600;
+}
+async function getGooglePublicCerts(forceRefresh = false) {
+  const now = Date.now();
+  if (!forceRefresh && cachedCerts && now < cachedCertsExpiresAt) {
+    return cachedCerts;
+  }
+  const res = await fetch(GOOGLE_SECURETOKEN_CERTS_URL);
+  if (!res.ok) {
+    throw new Error(`Failed to fetch Firebase public certificates (HTTP ${res.status})`);
+  }
+  const certs = await res.json();
+  const maxAgeSec = parseMaxAgeSeconds(res.headers.get("cache-control"));
+  cachedCerts = certs;
+  cachedCertsExpiresAt = now + maxAgeSec * 1e3;
+  return certs;
+}
+function decodeBase64UrlJson(segment) {
+  const json = Buffer.from(segment, "base64url").toString("utf-8");
+  return JSON.parse(json);
 }
 var AuthVerificationError = class extends Error {
   constructor(code, message) {
@@ -414,36 +440,103 @@ async function verifyBearerToken(authHeader, requestId) {
     throw new AuthVerificationError("empty_token", "Empty authentication token.");
   }
   if (!adminApp) {
-    logEvent("error", "auth_verify_unavailable", { requestId, reason: "adminApp is null" });
+    logEvent("error", "auth_verify_unavailable", { requestId, reason: "missing firebaseProjectId" });
     throw new AuthVerificationError(
       "auth_unavailable",
       "Server authentication verifier is temporarily unavailable."
     );
   }
-  try {
-    const decoded = await getAdminAuth(adminApp).verifyIdToken(token);
-    return {
-      uid: decoded.uid,
-      email: decoded.email,
-      emailVerified: Boolean(decoded.email_verified)
-    };
-  } catch (err) {
-    const code = err && typeof err === "object" && "code" in err && typeof err.code === "string" ? err.code : "auth/invalid-token";
-    const message = err instanceof Error ? err.message : "Token verification failed";
-    const lowerMsg = message.toLowerCase();
-    const isNetworkIssue = code === "app/network-error" || lowerMsg.includes("econnreset") || lowerMsg.includes("etimedout") || lowerMsg.includes("enotfound") || lowerMsg.includes("fetch failed") || lowerMsg.includes("socket hang up");
-    logEvent(isNetworkIssue ? "error" : "warn", "auth_token_verify_failed", { requestId, code, message });
-    if (isNetworkIssue) {
-      throw new AuthVerificationError(
-        "auth_unavailable",
-        "Temporarily could not verify your sign-in session. Please retry in a moment."
-      );
-    }
+  const parts = token.split(".");
+  if (parts.length !== 3 || !parts[0] || !parts[1] || !parts[2]) {
+    logEvent("warn", "auth_token_verify_failed", { requestId, code: "auth/argument-error", message: "Malformed JWT" });
     throw new AuthVerificationError(
-      code,
-      code === "auth/id-token-expired" ? "Your sign-in session expired. Please refresh or sign in again." : "Authentication token could not be verified. Please sign in again."
+      "auth/argument-error",
+      "Authentication token could not be verified. Please sign in again."
     );
   }
+  let header;
+  let payload;
+  try {
+    header = decodeBase64UrlJson(parts[0]);
+    payload = decodeBase64UrlJson(parts[1]);
+  } catch {
+    logEvent("warn", "auth_token_verify_failed", { requestId, code: "auth/argument-error", message: "Invalid JWT encoding" });
+    throw new AuthVerificationError(
+      "auth/argument-error",
+      "Authentication token could not be verified. Please sign in again."
+    );
+  }
+  if (header.alg !== "RS256" || typeof header.kid !== "string" || !header.kid) {
+    throw new AuthVerificationError(
+      "auth/argument-error",
+      "Authentication token could not be verified. Please sign in again."
+    );
+  }
+  const nowSec = Math.floor(Date.now() / 1e3);
+  const expectedIss = `https://securetoken.google.com/${firebaseProjectId}`;
+  if (typeof payload.exp !== "number" || payload.exp <= nowSec) {
+    throw new AuthVerificationError(
+      "auth/id-token-expired",
+      "Your sign-in session expired. Please refresh or sign in again."
+    );
+  }
+  if (payload.aud !== firebaseProjectId || payload.iss !== expectedIss || typeof payload.sub !== "string" || payload.sub.length === 0 || payload.sub.length > 128 || typeof payload.iat !== "number" || payload.iat > nowSec + 300 || typeof payload.auth_time === "number" && payload.auth_time > nowSec + 300) {
+    logEvent("warn", "auth_token_verify_failed", { requestId, code: "auth/argument-error", message: "JWT claims mismatch" });
+    throw new AuthVerificationError(
+      "auth/argument-error",
+      "Authentication token could not be verified. Please sign in again."
+    );
+  }
+  let certs;
+  try {
+    certs = await getGooglePublicCerts(false);
+    if (!certs[header.kid]) {
+      certs = await getGooglePublicCerts(true);
+    }
+  } catch (err) {
+    logEvent("error", "auth_token_verify_failed", {
+      requestId,
+      code: "auth_unavailable",
+      message: err instanceof Error ? err.message : String(err)
+    });
+    throw new AuthVerificationError(
+      "auth_unavailable",
+      "Temporarily could not verify your sign-in session. Please retry in a moment."
+    );
+  }
+  const certPem = certs[header.kid];
+  if (!certPem) {
+    logEvent("warn", "auth_token_verify_failed", { requestId, code: "auth/argument-error", message: "Unknown signing key" });
+    throw new AuthVerificationError(
+      "auth/argument-error",
+      "Authentication token could not be verified. Please sign in again."
+    );
+  }
+  try {
+    const verifier = crypto.createVerify("RSA-SHA256");
+    verifier.update(`${parts[0]}.${parts[1]}`);
+    verifier.end();
+    const signature = Buffer.from(parts[2], "base64url");
+    const valid = verifier.verify(certPem, signature);
+    if (!valid) {
+      throw new Error("Invalid RS256 signature");
+    }
+  } catch (err) {
+    logEvent("warn", "auth_token_verify_failed", {
+      requestId,
+      code: "auth/argument-error",
+      message: err instanceof Error ? err.message : "Signature verification failed"
+    });
+    throw new AuthVerificationError(
+      "auth/argument-error",
+      "Authentication token could not be verified. Please sign in again."
+    );
+  }
+  return {
+    uid: payload.sub,
+    email: typeof payload.email === "string" ? payload.email : void 0,
+    emailVerified: Boolean(payload.email_verified)
+  };
 }
 function buildAllowedOrigins() {
   const allowed = /* @__PURE__ */ new Set();
